@@ -227,6 +227,11 @@ const PenjualanPage = ({ isAdmin = false, userId }: Props) => {
     ((!!tanggalAsliEdit && tanggalAsliEdit < todayLocalStr) ||
       (!!tanggalTransaksi && tanggalTransaksi < todayLocalStr));
   const [loadingEdit, setLoadingEdit] = useState<boolean>(false);
+  // Hutang lama dari transaksi yang sedang diedit (sudah termasuk di piutang customer)
+  const [originalTransactionHutang, setOriginalTransactionHutang] = useState<{
+    customerId: number;
+    sisaHutang: number;
+  } | null>(null);
   // Edit oleh kasir harus disetujui admin -> wajib isi alasan
   const [alasanEdit, setAlasanEdit] = useState<string>("");
   const [originalQtyByBarangId, setOriginalQtyByBarangId] = useState<{
@@ -283,6 +288,7 @@ const PenjualanPage = ({ isAdmin = false, userId }: Props) => {
       loadPenjualanForEdit(editPenjualanId);
     } else {
       setOriginalQtyByBarangId({});
+      setOriginalTransactionHutang(null);
     }
   }, [editPenjualanId]);
 
@@ -379,10 +385,22 @@ const PenjualanPage = ({ isAdmin = false, userId }: Props) => {
         setManualCustomerName("");
         setUseManualCustomer(false);
         fetchCustomerHutangInfo(penjualan.customer.id);
+        setOriginalTransactionHutang({
+          customerId: penjualan.customer.id,
+          sisaHutang:
+            penjualan.statusPembayaran === "HUTANG"
+              ? Math.max(
+                  0,
+                  Number(penjualan.totalHarga) -
+                    Number(penjualan.jumlahDibayar)
+                )
+              : 0,
+        });
       } else {
         setSelectedCustomer(null);
         setManualCustomerName(penjualan.namaCustomer || "");
         setUseManualCustomer(true);
+        setOriginalTransactionHutang(null);
       }
 
       setDiskonNotaType("rupiah");
@@ -861,10 +879,6 @@ const PenjualanPage = ({ isAdmin = false, userId }: Props) => {
     }
   };
 
-  const getSisaLimitPiutang = (customer: Customer): number => {
-    return Math.max(0, customer.limit_piutang - customer.piutang);
-  };
-
   const getEffectiveJumlahDibayar = (): number => {
     if (metodePembayaran === "CASH_TRANSFER") {
       return (
@@ -1191,12 +1205,27 @@ const PenjualanPage = ({ isAdmin = false, userId }: Props) => {
         };
       }
 
-      const sisaLimit = customerHutangInfo
-        ? customerHutangInfo.sisaLimitHutang
-        : getSisaLimitPiutang(selectedCustomer);
+      const piutangSekarang = customerHutangInfo
+        ? customerHutangInfo.piutang
+        : selectedCustomer.piutang;
       const limitPiutang = customerHutangInfo
         ? customerHutangInfo.limit_piutang
         : selectedCustomer.limit_piutang;
+
+      // Saat mode edit, hutang lama transaksi ini sudah termasuk di piutang
+      // customer. Kembalikan kontribusi lama agar tidak dihitung dobel
+      // (sama dengan validasi di backend app/lib/penjualanEdit.ts).
+      const oldContribution =
+        editPenjualanId &&
+        originalTransactionHutang &&
+        originalTransactionHutang.customerId === selectedCustomer.id
+          ? originalTransactionHutang.sisaHutang
+          : 0;
+      const sisaLimit = Math.max(
+        0,
+        limitPiutang - piutangSekarang + oldContribution
+      );
+
       if (limitPiutang > 0 && sisaHutang > sisaLimit) {
         return {
           status: "HUTANG",
